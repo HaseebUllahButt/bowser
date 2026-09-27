@@ -1,10 +1,10 @@
 """Minimal local RFB client for isolated WayVNC pointer input."""
 
+import os
 import socket
 import struct
 import sys
 import time
-from pathlib import Path
 
 
 class RfbError(Exception):
@@ -90,16 +90,24 @@ class Pointer:
             self.event(x, y, 0)
 
 
+def hold(path):
+    """Keep one client connected so Sway keeps advertising WayVNC's pointer.
+
+    Python is only needed for the handshake. `cat` then holds the connection
+    in ~1 MB instead of ~12 MB, drains anything WayVNC sends so it cannot queue
+    up in WayVNC's memory, and exits when WayVNC closes the connection.
+    """
+    client = Pointer(path)
+    client.sock.settimeout(None)  # cat needs a blocking descriptor.
+    os.dup2(client.sock.fileno(), 0)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    os.execvp("cat", ["cat"])
+
+
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] != "hold":
-        raise SystemExit("usage: rfb.py hold SOCKET READY_FILE")
-    client = Pointer(sys.argv[2])
-    Path(sys.argv[3]).touch(mode=0o600)
-    try:
-        while True:
-            time.sleep(3600)
-    finally:
-        client.close()
+    if len(sys.argv) != 3 or sys.argv[1] != "hold":
+        raise SystemExit("usage: rfb.py hold SOCKET")
+    hold(sys.argv[2])
 
 
 if __name__ == "__main__":

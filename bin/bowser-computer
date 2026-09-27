@@ -3,4 +3,7 @@ set -euo pipefail
 
 source_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 project_dir=$(cd -- "$(dirname -- "$source_path")/.." && pwd)
-exec python3 "$project_dir/computer/sidecar.py" "$@"
+# Import the module rather than running the file so Python can reuse its cached
+# bytecode, and skip site-packages (-S): agents call this for every action.
+exec python3 -S -c 'import sys; sys.path[0] = sys.argv.pop(1); import sidecar; sys.exit(sidecar.main())' \
+  "$project_dir/computer" "$@"
