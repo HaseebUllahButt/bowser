@@ -9,10 +9,12 @@ bash -n "$root/install.sh" "$root/bin/bowser-computer"
 python3 -m compileall -q "$root/computer"
 python3 -m unittest discover -s "$root/tests" -p 'test_*.py'
 
-PREFIX="$test_dir/prefix" AGENTS_SKILLS_DIR="$test_dir/skills" "$root/install.sh" >/dev/null
+export PREFIX="$test_dir/prefix" AGENTS_SKILLS_DIR="$test_dir/skills" CLAUDE_SKILLS_DIR="$test_dir/claude-skills"
+"$root/install.sh" >/dev/null
 [[ $(readlink -- "$test_dir/prefix/bin/bowser-computer") == "$root/bin/bowser-computer" ]]
 [[ $(readlink -- "$test_dir/skills/bowser-computer-use") == "$root/skills/bowser-computer-use" ]]
-PREFIX="$test_dir/prefix" AGENTS_SKILLS_DIR="$test_dir/skills" "$root/install.sh" >/dev/null
+[[ $(readlink -- "$test_dir/claude-skills/bowser-computer-use") == "$root/skills/bowser-computer-use" ]]
+"$root/install.sh" >/dev/null
 "$test_dir/prefix/bin/bowser-computer" doctor | jq -e '.ok' >/dev/null
 
 printf 'Bowser Computer tests passed.\n'

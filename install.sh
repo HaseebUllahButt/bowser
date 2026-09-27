@@ -4,9 +4,11 @@ set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 install_bin="${PREFIX:-${HOME}/.local}/bin"
 skill_dir="${AGENTS_SKILLS_DIR:-${HOME}/.agents/skills}"
+claude_dir="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
+claude_skill_dir="${CLAUDE_SKILLS_DIR:-${claude_dir}/skills}"
 
 missing=()
-for program in python3 sway swaymsg grim wtype wayvnc vncviewer; do
+for program in python3 sway grim wtype wayvnc vncviewer; do
   command -v "$program" >/dev/null 2>&1 || missing+=("$program")
 done
 
@@ -35,18 +37,31 @@ cli_source="$project_dir/bin/bowser-computer"
 skill_source="$project_dir/skills/bowser-computer-use"
 cli_target="$install_bin/bowser-computer"
 skill_target="$skill_dir/bowser-computer-use"
+targets=("$skill_target")
+# Claude Code reads skills from its own config directory; link there when it is installed.
+if [[ -n ${CLAUDE_SKILLS_DIR:-} || -d $claude_dir ]]; then
+  targets+=("$claude_skill_dir/bowser-computer-use")
+fi
 check_target "$cli_target" "$cli_source"
-check_target "$skill_target" "$skill_source"
+for target in "${targets[@]}"; do
+  check_target "$target" "$skill_source"
+done
 
-mkdir -p -- "$install_bin" "$skill_dir"
+mkdir -p -- "$install_bin"
 if [[ ! -L $cli_target ]]; then
   ln -s -- "$cli_source" "$cli_target"
 fi
-if [[ ! -L $skill_target ]]; then
-  ln -s -- "$skill_source" "$skill_target"
-fi
+for target in "${targets[@]}"; do
+  mkdir -p -- "$(dirname -- "$target")"
+  if [[ ! -L $target ]]; then
+    ln -s -- "$skill_source" "$target"
+  fi
+done
 
-printf 'Installed %s and %s\n' "$cli_target" "$skill_target"
+printf 'Installed %s and the skill in %s\n' "$cli_target" "${targets[*]}"
+for program in npx; do
+  command -v "$program" >/dev/null 2>&1 || printf 'Optional: install %s for bowser-computer playwright-mcp.\n' "$program"
+done
 case ":${PATH}:" in
   *":${install_bin}:"*) ;;
   *) printf 'Add %s to PATH to run bowser-computer globally.\n' "$install_bin" ;;
