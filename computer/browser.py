@@ -531,7 +531,9 @@ class Browser:
         """Run ACTIONS in order, stopping at the first failure, then return the new view."""
         self.ensure()
         results, picked = [], {}
-        moved_from = prior = None  # [address, title] before the latest step that moved the page.
+        # [address, title] before a step that moved the page, until something has waited for the new view.
+        pending = prior = None
+        waited = False
         for number, action in enumerate(actions):
             if not isinstance(action, dict) or not action:
                 results.append(f"{number}: not an action object")
@@ -556,19 +558,16 @@ class Browser:
                                                                      and m.get("params", {}).get("frameId") == self.target)))
                     done = self._do(action)
                     started = None if self.dialog else navigating(0.1)
-                    retitled = False
-                    if started and started["method"] != "Page.navigatedWithinDocument":
-                        loaded(10)
-                    else:
-                        retitled = bool(started and self._wait_for_title(prior and prior[1]))
-                        loaded(0)
+                    in_app = bool(started and started["method"] == "Page.navigatedWithinDocument")
+                    loaded(0 if in_app or not started else 6)
                     if started:
-                        self._settle()
-                        self._wait_for_content(fetches=not retitled)
+                        # The content wait also covers settling: it needs the view to hold still.
+                        self._wait_for_content(cap=5, old_title=prior[1] if in_app and prior else None)
+                    waited = bool(started)
                 else:
                     done = self._do(action)
-                if self.moved:
-                    moved_from = prior
+                    waited = "goto" in action  # goto waits for its page itself.
+                pending = None if waited else prior if self.moved else pending
                 took = time.monotonic() - began
                 results.append(f"{number}: " + "; ".join(self.notes + [done or "ok"]) + (f" [{took:.1f}s]" if took >= 1 else ""))
                 if self.picked:
@@ -576,16 +575,12 @@ class Browser:
             except (ActionError, CdpError, jev.JevError) as exc:
                 results.append(f"{number}: FAILED {next(iter(action))}: {exc}")
                 break
-        self._settle()
-        if self.moved and prior:
-            moved_from = prior  # The last step's navigation can land after the step returns.
-        if moved_from and not self.dialog:
-            # A step moved to another page or app view. Single-page apps change the address
-            # first and retitle the tab once the new view has rendered; a new title means the
-            # view is drawn, so the requests still running are the page's own background work.
-            now = self._where()
-            retitled = bool(now and now[0] != moved_from[0] and self._wait_for_title(moved_from[1]))
-            self._wait_for_content(fetches=not retitled)
+        if not pending and not self.dialog:
+            self._settle()  # The page changed in place (a menu, a form): let it finish.
+            if self.moved and not waited and prior:
+                pending = prior  # The last step's navigation landed after the step returned.
+        if pending and not self.dialog:
+            self._wait_for_content(old_title=pending[1])  # A step moved to another page or app view.
         view = self.look(screenshot=screenshot) if look else {"text": "", "screenshot": None}
         return {"results": results, "picked": picked, "text": view["text"], "screenshot": view["screenshot"]}
 
@@ -860,28 +855,22 @@ class Browser:
         except (ActionError, CdpError):
             return None
 
-    def _wait_for_title(self, old, cap=3):
-        """After an in-app navigation, wait (briefly) for the tab title to leave OLD; return whether it did."""
-        deadline = time.monotonic() + cap
-        while old and time.monotonic() < deadline and not self.dialog:
-            now = self._where()
-            if now and now[1] != old:
-                return True
-            time.sleep(0.1)
-        return False
-
     def _url(self):
         try:
             return None if self.dialog else self._js("() => location.href", timeout=5)
         except (ActionError, CdpError):
             return None
 
-    def _wait_for_content(self, cap=8, fetches=True):
-        """Wait until the visible page (what `look` would list) is non-empty and steady for 300 ms.
+    def _wait_for_content(self, cap=8, old_title=None):
+        """Wait until the visible page (what `look` would list) is non-empty and holds still.
 
         Apps that boot after the load event (LinkedIn, Gmail) first show a static skeleton over
         hidden content, so "the DOM stopped changing" alone is not enough. A page with nothing to
         click (a blank or text-only page) counts once it has held still for 1.5 seconds.
+
+        After an in-app navigation from a page titled OLD_TITLE, single-page apps retitle the tab
+        once the new view has rendered. Until they do, the data the step requested must arrive
+        and the view must hold still for a second, not just a moment.
         """
         deadline = time.monotonic() + cap
         previous, steady_since = None, time.monotonic()
@@ -890,11 +879,15 @@ class Browser:
                 page = self._js(LOOK_JS, 0, timeout=5)
                 # With no text budget, `dropped` counts the page's visible text lines.
                 current = (page["count"], page["dropped"], page["url"])
+                drawn = old_title is None or page["title"] != old_title
             except (ActionError, CdpError):
-                current = None  # Mid-navigation.
-            if current != previous or (fetches and self._fetching()):
-                previous, steady_since = current, time.monotonic()
-            elif current and (current[0] or current[2] == "about:blank" or time.monotonic() - steady_since >= 1.5):
+                current, drawn = None, False  # Mid-navigation.
+            now = time.monotonic()
+            if current != previous or (not drawn and self._fetching()):
+                previous, steady_since = current, now
+            elif current and (current[0] or current[2] == "about:blank") and now - steady_since >= (0.25 if drawn else 1):
+                return
+            elif current and now - steady_since >= 1.5:
                 return
             time.sleep(0.3)
 
