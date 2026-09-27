@@ -331,6 +331,7 @@ class ComputerTests(unittest.TestCase):
         self.assertEqual(browser.exact_name("the Message box", page), 2)
         self.assertEqual(browser.exact_name("the Menu button", page), 3)  # A name that is itself a kind word.
         self.assertEqual(browser.exact_name("Search", page, fields=True), 1)  # Typing only matches fields.
+        self.assertEqual(browser.exact_name("the Write a message box", {5: 'textbox "Write a message…"'}), 5)
 
     def test_jev_counts_identical_options_as_one_answer(self):
         answer = {"target": {"choice": "15", "confidence": 0.47,

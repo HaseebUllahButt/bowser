@@ -295,6 +295,9 @@ KINDS = {"link": ("link",), "button": ("button", "input:submit", "input:button",
          "box": "field", "input": "field", "textbox": "field", "textarea": "field"}
 
 
+ARTICLES = ("the", "a", "an")
+
+
 def words(text):
     return re.findall(r"\w+", text.lower())
 
@@ -318,13 +321,14 @@ def exact_name(target, elements, fields=False):
     trailing kind word are ignored, and the kind picks between elements with the same name.
     Such targets need no model; anything with more to it ("Zain in the conversation list") does.
     """
-    wanted = [word for word in words(str(target)) if word not in ("the", "a", "an")]
+    wanted = [word for word in words(str(target)) if word not in ARTICLES]
     kinds = []
     while len(wanted) > 1 and wanted[-1] in KINDS:
         kinds.append(KINDS[wanted.pop()])
     if not wanted:
         return None
-    matches = [number for number, text in elements.items() if '"' in text and words(text.split('"')[1]) == wanted]
+    matches = [number for number, text in elements.items()
+               if '"' in text and [word for word in words(text.split('"')[1]) if word not in ARTICLES] == wanted]
     if fields:
         matches = [number for number in matches if is_field(kind_of(elements[number]))]
     if len(matches) > 1 and kinds:
