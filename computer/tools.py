@@ -10,7 +10,9 @@ import flows
 import jev
 
 ACT_HELP = ("Run actions in order, then return the new view. A target T is an element number from the latest "
-            'view or a description such as "the Send button" (matched on the live page; stops if unsure). '
+            'view or a description. Name the element by its label when you know it ("the Send button", '
+            '"the Message box"): an exact name is matched instantly; other descriptions ("Zain in the '
+            'conversation list") are matched on the live page by a fast model and stop the plan if unsure. '
             'Actions: {"goto": url} {"click": T, "double": true, "button": "right"} '
             '{"type": text, "into": T, "clear": true, "enter": true} {"key": "Enter" | "Control+a"} '
             '{"scroll": "down" | "up", "at": T, "pages": 1} {"hover": T} {"select": T, "option": text} '

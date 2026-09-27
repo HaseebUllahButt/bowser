@@ -41,8 +41,11 @@ one, so finish in as few calls as possible:
 
 A target is a plain description, matched on the live page by a fast model
 (Jev) that also sees each element's region, list position, and the rest of
-your plan, or an element number from the latest view. Name what the element
-is and where it is ("the Send button", "Zain in the conversation list").
+your plan, or an element number from the latest view. When you know an
+element's label, name it exactly ("the Send button", "the Message box", "the
+Ayn Rand link"): an exact name is matched instantly, without the model. Add
+where it is only when the name is repeated or unknown ("Zain in the
+conversation list").
 `check` asks a yes/no question about the page; with `expect` it stops the
 batch when the answer differs. Every call returns results (steps over a
 second show their time) and the new page: visible text plus numbered elements

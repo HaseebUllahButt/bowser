@@ -285,24 +285,50 @@ MODIFIERS = {"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "cmd": 4, "super": 4,
 EDIT_COMMANDS = {"a": "selectAll", "c": "copy", "x": "cut", "v": "paste", "z": "undo"}
 
 
-# Words that say what kind of element a target is, not which one.
-KIND_WORDS = {"the", "a", "an", "link", "button", "tab", "field", "checkbox", "icon", "menu", "option"}
+FIELD_KINDS = ("textarea", "textbox", "searchbox", "combobox", "editable")
+NOT_FIELDS = ("input:checkbox", "input:radio", "input:submit", "input:button", "input:file", "input:range", "input:color")
+# Words that say what kind of element a target is ("the Send button"), and the kinds they fit.
+KINDS = {"link": ("link",), "button": ("button", "input:submit", "input:button", "summary"), "tab": ("tab",),
+         "checkbox": ("checkbox", "input:checkbox"), "switch": ("switch",), "toggle": ("switch", "checkbox", "button"),
+         "option": ("option", "radio", "input:radio", "menuitem"), "menu": ("menu", "menuitem", "button", "combobox"),
+         "dropdown": ("select", "combobox"), "select": ("select", "combobox"), "icon": (), "field": "field",
+         "box": "field", "input": "field", "textbox": "field", "textarea": "field"}
 
 
 def words(text):
     return re.findall(r"\w+", text.lower())
 
 
-def exact_name(target, elements):
-    """The one element whose name is the whole target ("the Ayn Rand link" → link "Ayn Rand"), or None.
+def kind_of(element):
+    return element.split(" ", 1)[0]
 
+
+def is_field(kind):
+    return kind in FIELD_KINDS or (kind.startswith("input") and kind not in NOT_FIELDS)
+
+
+def fits(kind, allowed):
+    return is_field(kind) if allowed == "field" else kind in allowed
+
+
+def exact_name(target, elements, fields=False):
+    """The one element whose name is the whole target, or None.
+
+    "the Ayn Rand link" → link "Ayn Rand", "the Message box" → textarea "Message". Articles and a
+    trailing kind word are ignored, and the kind picks between elements with the same name.
     Such targets need no model; anything with more to it ("Zain in the conversation list") does.
     """
-    wanted = [word for word in words(str(target)) if word not in KIND_WORDS]
+    wanted = [word for word in words(str(target)) if word not in ("the", "a", "an")]
+    kinds = []
+    while len(wanted) > 1 and wanted[-1] in KINDS:
+        kinds.append(KINDS[wanted.pop()])
     if not wanted:
         return None
-    matches = [number for number, text in elements.items()
-               if '"' in text and words(text.split('"')[1]) == wanted]
+    matches = [number for number, text in elements.items() if '"' in text and words(text.split('"')[1]) == wanted]
+    if fields:
+        matches = [number for number in matches if is_field(kind_of(elements[number]))]
+    if len(matches) > 1 and kinds:
+        matches = [number for number in matches if any(fits(kind_of(elements[number]), allowed) for allowed in kinds)]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -579,7 +605,7 @@ class Browser:
                 self.notes.append(f"{target!r} → [{hinted[0]}] {elements[hinted[0]]} (saved)")
                 self.picked = elements[hinted[0]]
                 return hinted[0]
-            named = exact_name(target, elements)
+            named = exact_name(target, elements, fields=verb == "type into")
             if named is not None:
                 self.notes.append(f"{target!r} → [{named}] {elements[named]} (by name)")
                 self.picked = elements[named]

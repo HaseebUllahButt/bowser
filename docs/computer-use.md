@@ -58,8 +58,12 @@ bowser-computer web act '[{"click": "the first repository result"}, {"check": "I
 bowser-computer web look '{"screenshot": true}'   # numbers drawn on a screenshot
 ```
 
-A target can be an element number or a plain description. Descriptions are
-resolved on the live page by [Jev](https://docs.typesafe.ai/), a fast model
+A target can be an element number or a plain description. A description
+that is just an element's label, with an article and a kind word ("the Send
+button", "the Message box"), is matched by name at once when exactly one
+element fits; the kind word picks between elements with the same label, and
+typing only matches text fields. Other descriptions are resolved on the live
+page by [Jev](https://docs.typesafe.ai/), a fast model
 that picks one of the numbered elements (or none) with a confidence score, in
 about a second. Jev sees each element with the text it shows, the region and
 list it sits in ("item 1 of 12 in list Conversations, in sidebar"), where it

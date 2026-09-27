@@ -325,6 +325,12 @@ class ComputerTests(unittest.TestCase):
         self.assertIsNone(browser.exact_name("Zain Ikhlaq in the conversation list", elements))
         self.assertIsNone(browser.exact_name("the button", elements))
         self.assertIsNone(browser.exact_name("Send", {**elements, 4: 'button "Send"'}))  # Two of them: ask Jev.
+        page = {0: 'button "Search"', 1: 'input:search "Search"', 2: 'textarea "Message"', 3: 'button "Menu"'}
+        self.assertEqual(browser.exact_name("the Search box", page), 1)  # The kind word picks between them.
+        self.assertEqual(browser.exact_name("the Search button", page), 0)
+        self.assertEqual(browser.exact_name("the Message box", page), 2)
+        self.assertEqual(browser.exact_name("the Menu button", page), 3)  # A name that is itself a kind word.
+        self.assertEqual(browser.exact_name("Search", page, fields=True), 1)  # Typing only matches fields.
 
     def test_jev_counts_identical_options_as_one_answer(self):
         answer = {"target": {"choice": "15", "confidence": 0.47,
