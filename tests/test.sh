@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+test_dir="$(mktemp -d)"
+trap 'rm -rf -- "$test_dir"' EXIT
+
+bash -n "$root/install.sh" "$root/bin/bowser-computer"
+python3 -m compileall -q "$root/computer"
+python3 -m unittest discover -s "$root/tests" -p 'test_*.py'
+
+PREFIX="$test_dir/prefix" AGENTS_SKILLS_DIR="$test_dir/skills" "$root/install.sh" >/dev/null
+[[ $(readlink -- "$test_dir/prefix/bin/bowser-computer") == "$root/bin/bowser-computer" ]]
+[[ $(readlink -- "$test_dir/skills/bowser-computer-use") == "$root/skills/bowser-computer-use" ]]
+PREFIX="$test_dir/prefix" AGENTS_SKILLS_DIR="$test_dir/skills" "$root/install.sh" >/dev/null
+"$test_dir/prefix/bin/bowser-computer" doctor | jq -e '.ok' >/dev/null
+
+printf 'Bowser Computer tests passed.\n'
