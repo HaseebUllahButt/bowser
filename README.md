@@ -11,6 +11,20 @@ On Arch/Omarchy, install with one command:
 ./install.sh
 ```
 
+On another laptop with an existing checkout, run `git pull --ff-only` and
+`./install.sh` once to install the new `bowser` command. After that, from any
+directory:
+
+```bash
+bowser update         # pull the tracked branch, install dependencies, check setup
+bowser update --local # rerun setup after a manual pull, without fetching again
+```
+
+Updates preserve API keys, browser profiles, and open apps. Local changes or
+diverged branches stop the pull without overwriting your work. If a desktop is
+running, finish using it and run `bowser stop`; the next launch uses the new
+code. `bowser` also accepts all `bowser-computer` commands.
+
 The installer checks the required packages, installs missing ones with
 `sudo pacman` in an interactive terminal, and links the CLI and portable agent skill
 into your home directory. It does not change Niri or Omarchy configuration.

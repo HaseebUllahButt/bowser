@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_path=$(readlink -f -- "${BASH_SOURCE[0]}")
+project_dir=$(cd -- "$(dirname -- "$source_path")/.." && pwd)
+if [[ ${1:-} == update ]]; then
+  shift
+  exec "$project_dir/update.sh" "$@"
+fi
+if [[ $# == 0 || ${1:-} == --help || ${1:-} == -h ]]; then
+  printf 'bowser update [--local]  Pull updates and rerun installation (--local skips pulling).\n\n'
+fi
+exec "$project_dir/bin/bowser-computer" "$@"

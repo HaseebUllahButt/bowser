@@ -36,6 +36,8 @@ check_target() {
 cli_source="$project_dir/bin/bowser-computer"
 skill_source="$project_dir/skills/bowser-computer-use"
 cli_target="$install_bin/bowser-computer"
+short_source="$project_dir/bin/bowser"
+short_target="$install_bin/bowser"
 skill_target="$skill_dir/bowser-computer-use"
 targets=("$skill_target")
 # Claude Code reads skills from its own config directory; link there when it is installed.
@@ -43,6 +45,7 @@ if [[ -n ${CLAUDE_SKILLS_DIR:-} || -d $claude_dir ]]; then
   targets+=("$claude_skill_dir/bowser-computer-use")
 fi
 check_target "$cli_target" "$cli_source"
+check_target "$short_target" "$short_source"
 for target in "${targets[@]}"; do
   check_target "$target" "$skill_source"
 done
@@ -51,6 +54,9 @@ mkdir -p -- "$install_bin"
 if [[ ! -L $cli_target ]]; then
   ln -s -- "$cli_source" "$cli_target"
 fi
+if [[ ! -L $short_target ]]; then
+  ln -s -- "$short_source" "$short_target"
+fi
 for target in "${targets[@]}"; do
   mkdir -p -- "$(dirname -- "$target")"
   if [[ ! -L $target ]]; then
@@ -58,7 +64,7 @@ for target in "${targets[@]}"; do
   fi
 done
 
-printf 'Installed %s and the skill in %s\n' "$cli_target" "${targets[*]}"
+printf 'Installed %s, %s, and the skill in %s\n' "$short_target" "$cli_target" "${targets[*]}"
 for program in npx; do
   command -v "$program" >/dev/null 2>&1 || printf 'Optional: install %s for bowser-computer playwright-mcp.\n' "$program"
 done
