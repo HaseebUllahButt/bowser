@@ -31,8 +31,14 @@ Window screenshots are cropped to the window, so menus that extend past its
 edge are cut off; use a plain `screenshot` while a menu is open. A live TigerVNC viewer opens on your desktop
 by itself when an agent launches an app or the browser (set `BOWSER_SHOW=0`
 to keep it hidden), and `bowser-computer show` opens it at any time. Closing
-the viewer does not stop the agent. The viewer and agent share the *sidecar* mouse/keyboard, so coordinate
-with the agent before taking over.
+the viewer does not stop the agent. Both you and the agent can use the
+*sidecar* mouse/keyboard at any time. F9 optionally pauses agent input so you
+can finish an edit without competing input; press F9 again to permit new
+actions. `bowser-computer pause` and `resume` do the same from a terminal.
+Pausing cancels the remaining steps of a native Bowser batch; it does not
+replay them after resuming. An input already sent can finish. Playwright's
+optional external engine can finish its current call, but new calls are blocked.
+Normal use is shared and interactive, with no takeover required.
 
 Close apps when you are done with them: a browser can hold over a gigabyte.
 `close ID` asks the window to close (add `--force` to terminate an app that
@@ -136,11 +142,12 @@ a throwaway profile instead, which repeatable QA runs want.
 
 Every caller of the same profile shares one browser: a small daemon owns it
 on a private socket in the runtime directory, starting with the first call.
-It closes the browser after `--idle` minutes without a call (default 15; 0
-keeps it open) and exits once nothing is connected; `close-all` closes the
+It keeps the browser open by default (`--idle 0`). Set `--idle` to a positive
+number of minutes for automatic cleanup; the native browser is kept open while
+a viewer is open or automation is paused. `close-all` closes the
 browser and `stop` ends both. Uploads can use any of your files without a file
 dialog, and downloads go to `~/Downloads`. The viewer opens when the browser
-does and closes with it when idle; a red dot marks each click, and you can
+does and stays open until you close it or stop the desktop; a red dot marks each click, and you can
 take over at any time.
 
 `bowser-computer playwright-mcp` serves Playwright MCP (pinned in

@@ -8,17 +8,17 @@ claude_dir="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 claude_skill_dir="${CLAUDE_SKILLS_DIR:-${claude_dir}/skills}"
 
 missing=()
-for program in python3 sway grim wtype wayvnc vncviewer; do
+for program in python3 sway grim wtype wayvnc vncviewer setpriv; do
   command -v "$program" >/dev/null 2>&1 || missing+=("$program")
 done
 
 if ((${#missing[@]})); then
   if command -v pacman >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
     printf 'Installing desktop dependencies (missing: %s)\n' "${missing[*]}"
-    sudo pacman -S --needed python sway grim wtype wayvnc tigervnc
+    sudo pacman -S --needed python sway grim wtype wayvnc tigervnc util-linux
   else
     printf 'Missing programs: %s\n' "${missing[*]}" >&2
-    printf 'Install Sway, grim, wtype, WayVNC, TigerVNC, and Python 3, then rerun ./install.sh.\n' >&2
+    printf 'Install Sway, grim, wtype, WayVNC, TigerVNC, util-linux (setpriv), and Python 3, then rerun ./install.sh.\n' >&2
     exit 1
   fi
 fi

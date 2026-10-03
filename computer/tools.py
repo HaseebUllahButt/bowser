@@ -8,6 +8,7 @@ from browser import ActionError
 from cdp import CdpError
 import flows
 import jev
+import control
 
 ACT_HELP = ("Run actions in order, then return the new view. A target T is an element number from the latest "
             'view or a description. Name the element by its label when you know it ("the Send button", '
@@ -115,7 +116,7 @@ def answerer(browser):
         elif method == "tools/call":
             try:
                 reply["result"] = {"content": call(browser, params.get("name"), params.get("arguments") or {})}
-            except (ActionError, CdpError, flows.FlowError, jev.JevError, OSError, ValueError, TypeError) as exc:
+            except (ActionError, CdpError, control.ControlError, flows.FlowError, jev.JevError, OSError, ValueError, TypeError) as exc:
                 reply["result"] = {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True}
             except Exception as exc:  # A bug must fail the call, not drop the agent's connection.
                 traceback.print_exc()

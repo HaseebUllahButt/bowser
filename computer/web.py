@@ -16,9 +16,10 @@ import subprocess
 import sys
 import threading
 import time
+import control
 
 
-def serve(path, answer, idle_seconds, on_idle=None, on_exit=None):
+def serve(path, answer, idle_seconds, on_idle=None, on_exit=None, can_idle=None):
     """Serve JSON-RPC requests on the Unix socket PATH, one at a time, through ANSWER(message) -> reply.
 
     After IDLE_SECONDS without a request, ON_IDLE runs (to close the browser); once nothing is
@@ -45,9 +46,25 @@ def serve(path, answer, idle_seconds, on_idle=None, on_exit=None):
                     message = json.loads(line)
                     if "id" not in message:
                         continue  # Notifications need no answer.
+                    params = message.get("params") or {}
+                    mutating = message.get("method") == "tools/call" and params.get("name") not in (
+                        "look", "tabs", "screenshot", "flows")
+                    try:
+                        generation = control.check() if mutating else None
+                    except control.ControlError as exc:
+                        stream.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {
+                            "isError": True, "content": [{"type": "text", "text": str(exc)}]}}) + "\n")
+                        stream.flush()
+                        continue
                     with lock:
                         activity["last"], activity["idle"] = time.monotonic(), False
-                        reply = answer(message)
+                        try:
+                            if mutating:
+                                control.check(generation)
+                            reply = answer(message)
+                        except control.ControlError as exc:
+                            reply = {"jsonrpc": "2.0", "id": message["id"], "result": {
+                                "isError": True, "content": [{"type": "text", "text": str(exc)}]}}
                         activity["last"] = time.monotonic()
                     stream.write(json.dumps(reply) + "\n")
                     stream.flush()
@@ -62,17 +79,24 @@ def serve(path, answer, idle_seconds, on_idle=None, on_exit=None):
             try:
                 connection, _ = server.accept()
             except socket.timeout:
-                idle = time.monotonic() - activity["last"]
-                if idle_seconds and idle > idle_seconds:
-                    if not activity["connections"]:
-                        break
-                    if on_idle and not activity["idle"]:
-                        with lock:
+                # Never close a browser in the middle of a long action. Recheck
+                # the deadline under the same lock as requests to avoid a race.
+                if idle_seconds and lock.acquire(blocking=False):
+                    try:
+                        idle = time.monotonic() - activity["last"]
+                        if idle <= idle_seconds or (can_idle and not can_idle()):
+                            continue
+                        if not activity["connections"]:
+                            break
+                        if on_idle and not activity["idle"]:
                             on_idle()
-                        activity["idle"] = True
+                            activity["idle"] = True
+                    finally:
+                        lock.release()
                 continue
             threading.Thread(target=handle, args=(connection,), daemon=True).start()
     finally:
+        server.close()
         os.unlink(path)
         if on_exit:
             on_exit()
@@ -203,8 +227,21 @@ def bridge(reconnect, local=None, extra_tools=()):
                     sys.stdout.flush()
                 break
             except (OSError, ConnectionError):
+                # A lost reply does not mean the action failed. Retrying could
+                # send a message or submit a form twice.
+                mutating = message.get("method") == "tools/call" and (message.get("params") or {}).get("name") not in (
+                    "look", "tabs", "screenshot", "flows")
+                if mutating:
+                    if wants_reply:
+                        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {
+                            "code": -32000, "message": "Connection lost; the action outcome is unknown. Inspect the page before retrying."}}) + "\n")
+                        sys.stdout.flush()
+                    break
                 if attempt:
                     raise
+                stream.close()
                 sock.close()
                 sock = reconnect()
                 stream = sock.makefile("rw", encoding="utf-8")
+    stream.close()
+    sock.close()

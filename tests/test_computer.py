@@ -199,7 +199,7 @@ class ComputerTests(unittest.TestCase):
     def test_browser_mcp_passes_extra_playwright_flags(self):
         name, args = sidecar.parse(["browser-mcp", "--profile", "work", "--", "--caps", "devtools"])
         self.assertEqual((name, args.profile, args.fresh, args.idle, args.argv),
-                         ("browser-mcp", "work", False, 15.0, ["--caps", "devtools"]))
+                         ("browser-mcp", "work", False, 0.0, ["--caps", "devtools"]))
 
     def test_profile_lookup_by_name_or_directory(self):
         found = [{"browser": "chromium", "profile": "Default", "name": "Me", "last_used": True},
@@ -505,7 +505,7 @@ class ComputerTests(unittest.TestCase):
     def test_shortcut_keys_carry_modifiers_and_edit_commands(self):
         sent = []
         engine = browser.Browser([], {}, "", "", "")
-        with mock.patch.object(engine, "_input", lambda method, params: sent.append(params)):
+        with mock.patch.object(engine, "_input", lambda method, params, **kwargs: sent.append(params)):
             engine._key("Control+a")
             engine._key("Enter")
         self.assertEqual((sent[0]["modifiers"], sent[0]["commands"], sent[0]["text"]), (2, ["selectAll"], ""))

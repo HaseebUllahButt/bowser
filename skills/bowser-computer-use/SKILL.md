@@ -75,13 +75,17 @@ the returned window IDs and screenshots rather than guessing where to interact.
    `--settle SECONDS`, default 0.3; use more for page loads) instead of a
    separate capture. Window captures crop menus that extend past the window;
    take a full `screenshot` while a menu is open.
-4. Free memory as soon as you are done: `close ID` for a window you opened
+4. Clean up task-only apps when done: `close ID` for a window you opened
    (`--force` if the app refuses), or `close-all` to end every app launched in
-   the sidecar. If you started the sidecar for this task, `stop` it at the end;
-   otherwise leave it running. The live viewer opens by itself for the user
+   the sidecar. If you started it for this task and the user is not collaborating
+   in it, `stop` it at the end; otherwise leave it running. The live viewer opens by itself for the user
    when you launch an app or the browser; `bowser-computer show` reopens it.
-   If the human is using that viewer, coordinate before sending input to the
-   same window.
+   The viewer accepts human input alongside the agent. Coordinate edits to the
+   same field and refresh your view after the human changes the page. F9
+   optionally pauses automation; never resume a human pause without their
+   instruction. Cancelled batches stay cancelled: inspect the page and send
+   only the remaining actions after the user resumes. Keep apps the human is
+   using open. Idle shutdown is disabled by default.
 
 ## Rules
 

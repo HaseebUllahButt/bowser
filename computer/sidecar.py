@@ -19,13 +19,14 @@ from types import SimpleNamespace
 import profiles
 from rfb import Pointer, RfbError
 import web
+import control
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 RUNTIME = os.path.join(RUNTIME_DIR, "bowser-computer")
 STATE = os.path.join(RUNTIME, "session.json")
-REQUIRED = ("sway", "grim", "wtype", "wayvnc")
+REQUIRED = ("sway", "grim", "wtype", "wayvnc", "setpriv")
 OPTIONAL = ("vncviewer", "npx")  # show; browser-mcp
 POLL = 0.02
 IPC_TYPES = {"command": 0, "get_outputs": 3, "get_tree": 4, "get_seats": 101}
@@ -372,11 +373,16 @@ def start(args):
     ensure_runtime()
     env = os.environ.copy()
     env.update({"WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1", "XDG_CURRENT_DESKTOP": "sway"})
+    env["BOWSER_COMPUTER_BIN"] = os.path.join(ROOT, "bin", "bowser-computer")
     for name in ("SWAYSOCK", "NIRI_SOCKET", "WAYLAND_DISPLAY", "DISPLAY"):
         env.pop(name, None)
     spawned = []
     try:
-        process = spawn(["sway", "-c", os.path.join(ROOT, "computer", "sway.conf")], "sway.log", env)
+        # Headless Sway needs no elevated capabilities. In particular, Arch's
+        # CAP_SYS_NICE would enable realtime scheduling and trigger SIGKILL
+        # when an agent inherits RLIMIT_RTTIME=0.
+        process = spawn(["setpriv", "--no-new-privs", "sway", "-c",
+                         os.path.join(ROOT, "computer", "sway.conf")], "sway.log", env)
         spawned.append(process)
         state = {"pid": process.pid, "socket": os.path.join(RUNTIME_DIR, f"sway-ipc.{os.getuid()}.{process.pid}.sock")}
         deadline = time.monotonic() + 15
@@ -677,7 +683,8 @@ def open_viewer(state, env=None):
     showing = viewers(state)
     if showing:
         return showing[0], False
-    return spawn(["vncviewer", "-RemoteResize=0", "-Shared", state["vnc_socket"]], "viewer.log", env).pid, True
+    return spawn(["vncviewer", "-RemoteResize=0", "-Shared=1", "-ViewOnly=0",
+                  "-MenuKey=F8", state["vnc_socket"]], "viewer.log", env).pid, True
 
 
 # What a viewer needs to open on the caller's desktop (and nothing secret, since it is passed in argv).
@@ -699,8 +706,19 @@ def desktop_env(state):
 
 def show(_args):
     need("vncviewer")
+    if not os.path.exists(STATE) or not running(read_state()):
+        start(SimpleNamespace(width=1280, height=800))
     pid, _new = open_viewer(session())
-    return {"ok": True, "viewer_pid": pid, "note": "Close the viewer window to hide the sidecar again"}
+    return {"ok": True, "viewer_pid": pid, "note": "F9 toggles human control; F8 opens viewer options. Closing the viewer keeps apps running."}
+
+
+def set_control(paused):
+    result = control.change(paused)
+    if which("notify-send"):
+        subprocess.Popen(["notify-send", "-a", "Bowser", "-t", "2500", result["note"],
+                          "Mouse and keyboard stay enabled. F9 toggles automation."],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result
 
 
 def list_profiles(_args):
@@ -890,8 +908,6 @@ def browser_daemon(args):
     user_data_dir = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--user-data-dir="))
     profile_dir = next((arg.split("=", 1)[1] for arg in argv if arg.startswith("--profile-directory=")), "Default")
 
-    opened = []  # The viewer this daemon opened, closed again with the browser.
-
     def before_launch():
         state = session()
         restore_keyboard(state)
@@ -899,17 +915,13 @@ def browser_daemon(args):
         shutil.rmtree(os.path.join(user_data_dir, profile_dir, "Sessions"), ignore_errors=True)
         if config.get("viewer_env"):
             try:
-                pid, new = open_viewer(state, config["viewer_env"])
-                opened[:] = [pid] if new else []
+                open_viewer(state, config["viewer_env"])
             except (SidecarError, OSError):
                 pass  # Watching is optional.
 
     def close():
         chrome.close()
-        for pid in opened:
-            if b"vncviewer" in cmdline(pid):
-                os.kill(pid, signal.SIGTERM)
-        opened.clear()
+        # A viewer belongs to the human and may be showing other desktop apps.
 
     chrome = engine.Browser(argv, env, args.log, config["downloads"], config["screenshots"], before_launch=before_launch)
     threading.Thread(target=jev.warm, daemon=True).start()
@@ -918,7 +930,8 @@ def browser_daemon(args):
         close()
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
-    web.serve(args.path, tools.answerer(chrome), float(args.idle), on_idle=close, on_exit=cleanup)
+    web.serve(args.path, tools.answerer(chrome), float(args.idle), on_idle=close, on_exit=cleanup,
+              can_idle=lambda: not control.read()["paused"] and not viewers(session()))
 
 
 def doctor(_args):
@@ -933,7 +946,8 @@ def status(_args):
     return {"ok": True, "running": alive, "pointer_running": wayvnc_running(state) and pointer_keeper_running(state),
             "pid": state.get("pid"), "output": state.get("output"),
             "wayland_display": state.get("wayland_display"),
-            "app_processes": len(app_processes(state)) if alive else 0}
+            "app_processes": len(app_processes(state)) if alive else 0,
+            "control": control.read()}
 
 
 def list_windows(_args):
@@ -944,7 +958,7 @@ WINDOW = ("window", int)
 BUTTONS = ("left", "middle", "right")
 SHOT = {"--screenshot": (bool, False), "--settle": (float, 0.3)}
 WEB = {"--profile": (str, None), "--browser": (tuple(profiles.BROWSERS), None), "--fresh": (bool, False),
-       "--refresh": (bool, False), "--idle": (float, 15.0)}
+       "--refresh": (bool, False), "--idle": (float, 0.0)}
 # name: (handler, positional arguments, {option: (type or choices, default)})
 COMMANDS = {
     "doctor": (doctor, (), {}),
@@ -953,6 +967,9 @@ COMMANDS = {
     "stop": (stop, (), {}),
     "windows": (list_windows, (), {}),
     "show": (show, (), {}),
+    "pause": (lambda _args: set_control(True), (), {}),
+    "resume": (lambda _args: set_control(False), (), {}),
+    "control-toggle": (lambda _args: set_control(None), (), {}),
     "launch": (and_screenshot(launch), (), {"--wait": (float, 5.0), **SHOT}),
     "screenshot": (capture, (), {"--window": (int, None), "--path": (str, None)}),
     "click": (and_screenshot(click), (WINDOW, ("x", int), ("y", int)), {"--button": (BUTTONS, "left"), **SHOT}),
@@ -1061,8 +1078,10 @@ def execute(argv):
     except SidecarError as exc:
         return 2, {"ok": False, "error": str(exc)}
     try:
+        if name in ("launch", "click", "type", "key", "scroll", "close", "close-all", "playwright-mcp"):
+            control.check()
         return 0, COMMANDS[name][0](args)
-    except (SidecarError, RfbError, OSError, subprocess.TimeoutExpired) as exc:
+    except (SidecarError, RfbError, control.ControlError, OSError, subprocess.TimeoutExpired) as exc:
         return 1, {"ok": False, "error": str(exc)}
 
 

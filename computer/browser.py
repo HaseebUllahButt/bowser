@@ -19,6 +19,7 @@ import time
 
 from cdp import CdpError, Chrome
 import jev
+import control
 
 
 class ActionError(Exception):
@@ -216,6 +217,7 @@ async (i) => {
 CURSOR_JS = r"""
 (x, y) => {
   const dot = document.createElement('div');
+  dot.dataset.bowserOverlay = 'true';
   dot.style.cssText = `position:fixed;left:${x - 9}px;top:${y - 9}px;width:18px;height:18px;border-radius:50%;` +
     'background:rgba(255,40,80,.55);border:2px solid #fff;box-shadow:0 0 6px #000;z-index:2147483647;pointer-events:none;transition:opacity .6s';
   document.documentElement.appendChild(dot);
@@ -229,6 +231,7 @@ MARKS_JS = r"""
   if (!show) return;
   const layer = document.createElement('div');
   layer.id = '__bowser_marks';
+  layer.dataset.bowserOverlay = 'true';
   layer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none';
   (window.__bowserElements || []).forEach((el, i) => {
     const r = el.getBoundingClientRect();
@@ -247,13 +250,34 @@ MARKS_JS = r"""
 
 SETTLE_JS = r"""
 (quiet, cap) => new Promise(resolve => {
-  let timer;
-  const done = () => { observer.disconnect(); resolve(true); };
-  const observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(done, quiet); });
-  observer.observe(document, {subtree: true, childList: true, characterData: true});
+  let timer, limit;
+  const own = n => n.nodeType === 1 && (n.matches('[data-bowser-overlay]') || n.closest('[data-bowser-overlay]'));
+  const done = () => { clearTimeout(timer); clearTimeout(limit); observer.disconnect(); resolve(true); };
+  const observer = new MutationObserver(records => {
+    if (records.every(r => own(r.target) || (r.type === 'childList' &&
+        [...r.addedNodes, ...r.removedNodes].length && [...r.addedNodes, ...r.removedNodes].every(own)))) return;
+    clearTimeout(timer); timer = setTimeout(done, quiet);
+  });
+  observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-busy', 'aria-expanded']});
   timer = setTimeout(done, quiet);
-  setTimeout(done, cap);
+  limit = setTimeout(done, cap);
 })
+"""
+
+# Readiness checks do not need element numbering, layout tests for every node,
+# or Jev context. Include actual text so equal-size SPA replacements still count.
+READY_JS = r"""
+() => {
+  const text = (document.body?.innerText || '').slice(0, 24000);
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+  const controls = [...document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=textbox]')]
+    .some(el => el.getClientRects().length > 0);
+  const busy = !!document.querySelector('[aria-busy=true]');
+  return {url: location.href, title: document.title, ready: document.readyState,
+    signature: [text.length, hash, controls, busy], content: !!text.trim() || !!controls, busy};
+}
 """
 
 SELECT_JS = r"""
@@ -375,6 +399,7 @@ class Browser:
         self.mark = 0.0  # When the current step began; requests it starts are the ones to wait for.
         self.moved = False  # Whether the page navigated (in-app or fully) since the current step began.
         self.known_tabs = []  # Target IDs in the order the tabs opened; tab numbers follow it.
+        self.generation = None
 
     # --- lifecycle -------------------------------------------------------
 
@@ -426,15 +451,21 @@ class Browser:
         order = {target: i for i, target in enumerate(self.known_tabs)}
         return sorted(pages, key=lambda page: order.get(page["targetId"], len(order)))
 
-    def _attach(self, target_id, timeout=30):
+    def _attach(self, target_id, timeout=30, activate=True):
+        old_session = self.session
         session = self.chrome.send("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)["sessionId"]
         self.chrome.send("Page.enable", session=session, timeout=timeout)
         # Watch the page's data requests, so waits can tell "still fetching content" from "done".
         self.chrome.send("Network.enable", {"maxTotalBufferSize": 0, "maxResourceBufferSize": 0}, session=session, timeout=timeout)
         self.fetching = {}
-        self.chrome.send("Page.setInterceptFileChooserDialog", {"enabled": True}, session=session, timeout=timeout)
-        self.chrome.send("Target.activateTarget", {"targetId": target_id}, timeout=timeout)
+        if activate:
+            self.chrome.send("Target.activateTarget", {"targetId": target_id}, timeout=timeout)
         self.session, self.target, self.dialog = session, target_id, None
+        if old_session:
+            try:
+                self.chrome.send("Target.detachFromTarget", {"sessionId": old_session}, timeout=timeout)
+            except CdpError:
+                pass  # The human may already have closed the old tab.
 
     def _on_event(self, message):
         if message.get("sessionId") != self.session:
@@ -458,7 +489,51 @@ class Browser:
             self.dialog = None
 
     def _send(self, method, params=None, timeout=30):
+        self._checkpoint()
+        if self.generation is not None:
+            reply = self.chrome.request(method, params, session=self.session)
+            return self._await_reply(reply, timeout)
         return self.chrome.send(method, params, session=self.session, timeout=timeout)
+
+    def _checkpoint(self):
+        if self.generation is not None:
+            control.check(self.generation)
+
+    def _sleep(self, seconds):
+        deadline = time.monotonic() + max(0, seconds)
+        while True:
+            self._checkpoint()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.05, remaining))
+
+    def _await_reply(self, reply, timeout, input_event=False, release=False):
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if not release:
+                    self._checkpoint()
+                try:
+                    return reply(min(0.05, max(0, deadline - time.monotonic())))
+                except CdpError as exc:
+                    if "timed out" not in str(exc) or time.monotonic() >= deadline:
+                        raise
+                if input_event and self.dialog:
+                    return None
+        finally:
+            reply.cancel()
+
+    def _event(self, event, timeout):
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                self._checkpoint()
+                result = event(min(0.05, max(0, deadline - time.monotonic())), keep=True)
+                if result or time.monotonic() >= deadline or self.dialog:
+                    return result
+        finally:
+            event.cancel()
 
     def _js(self, function, *args, timeout=15, by_value=True):
         """Call a JavaScript function in the page with JSON arguments."""
@@ -491,7 +566,7 @@ class Browser:
             head.append(f"{page['dropped']} text lines omitted")
         if page["loading"]:
             head.append("still loading (look again if content is missing)")
-        tabs = len(self._pages())
+        tabs = len(self.known_tabs)
         if tabs > 1:
             head.append(f"{tabs} tabs open")
         text = "\n".join([" | ".join(head)] + page["lines"])
@@ -513,9 +588,10 @@ class Browser:
         return path
 
     def evaluate(self, expression):
+        control.check()
         self.ensure()
         result = self._send("Runtime.evaluate", {"expression": expression, "returnByValue": True,
-                                                 "awaitPromise": True, "userGesture": True})
+                                                 "awaitPromise": True, "userGesture": True, "timeout": 5000})
         if "exceptionDetails" in result:
             raise ActionError(result["exceptionDetails"].get("exception", {}).get("description", "JavaScript error"))
         return result["result"].get("value")
@@ -528,6 +604,13 @@ class Browser:
     # --- acting ----------------------------------------------------------
 
     def act(self, actions, look=True, screenshot=False):
+        self.generation = control.check()
+        try:
+            return self._act(actions, look, screenshot)
+        finally:
+            self.generation = None
+
+    def _act(self, actions, look=True, screenshot=False):
         """Run ACTIONS in order, stopping at the first failure, then return the new view."""
         self.ensure()
         results, picked = [], {}
@@ -543,6 +626,7 @@ class Browser:
             began = self.mark = time.monotonic()
             following = actions[number + 1] if number + 1 < len(actions) else None
             try:
+                self._checkpoint()
                 prior, self.moved = self._where(), False
                 if "goto" not in action and needs_view(following):
                     # The next step reads the page, so let a navigation this step starts finish first.
@@ -556,10 +640,14 @@ class Browser:
                     loaded = self.chrome.expect(lambda m: m.get("sessionId") == self.session and (
                         m.get("method") == "Page.loadEventFired" or (m.get("method") == "Page.frameStoppedLoading"
                                                                      and m.get("params", {}).get("frameId") == self.target)))
-                    done = self._do(action)
-                    started = None if self.dialog else navigating(0.1)
-                    in_app = bool(started and started["method"] == "Page.navigatedWithinDocument")
-                    loaded(0 if in_app or not started else 6)
+                    try:
+                        done = self._do(action)
+                        started = None if self.dialog else self._event(navigating, 0.05)
+                        in_app = bool(started and started["method"] == "Page.navigatedWithinDocument")
+                        self._event(loaded, 0 if in_app or not started else 6)
+                    finally:
+                        navigating.cancel()
+                        loaded.cancel()
                     if started:
                         # The content wait also covers settling: it needs the view to hold still.
                         self._wait_for_content(cap=5, old_title=prior[1] if in_app and prior else None)
@@ -572,10 +660,13 @@ class Browser:
                 results.append(f"{number}: " + "; ".join(self.notes + [done or "ok"]) + (f" [{took:.1f}s]" if took >= 1 else ""))
                 if self.picked:
                     picked[number] = self.picked
+            except control.ControlError as exc:
+                results.append(f"{number}: FAILED {next(iter(action))}: {exc}")
+                return {"results": results, "picked": picked, "text": str(exc), "screenshot": None}
             except (ActionError, CdpError, jev.JevError) as exc:
                 results.append(f"{number}: FAILED {next(iter(action))}: {exc}")
                 break
-        if not pending and not self.dialog:
+        if not pending and not self.dialog and not waited:
             self._settle()  # The page changed in place (a menu, a form): let it finish.
             if self.moved and not waited and prior:
                 pending = prior  # The last step's navigation landed after the step returned.
@@ -668,32 +759,27 @@ class Browser:
             raise ActionError(f"can't click element {index}: {point['problem']}")
         return point
 
-    def _input(self, method, params):
+    def _input(self, method, params, release=False):
         """Deliver an input event. A click that opens alert/confirm/prompt gets no reply until the
         dialog closes, so return as soon as either the reply or the dialog arrives."""
+        if not release:
+            self._checkpoint()
         reply = self.chrome.request(method, params, session=self.session)
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                return reply(0.05)
-            except CdpError as exc:
-                if "timed out" not in str(exc):
-                    raise
-            if self.dialog or time.monotonic() > deadline:
-                reply.cancel()
-                return None
+        return self._await_reply(reply, 10, input_event=True, release=release)
 
     def _mouse(self, kind, x, y, button="left", clicks=1, **extra):
         self._input("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": button,
-                                                 "clickCount": clicks, **extra})
+                                                 "clickCount": clicks, **extra}, release=kind == "mouseReleased")
 
     def _click(self, index, button="left", clicks=1):
         x, y = self._point(index)
         self._js(CURSOR_JS, x, y)
         self._mouse("mouseMoved", x, y, button="none")
         for count in range(1, clicks + 1):
-            self._mouse("mousePressed", x, y, button, count)
-            self._mouse("mouseReleased", x, y, button, count)
+            try:
+                self._mouse("mousePressed", x, y, button, count)
+            finally:
+                self._mouse("mouseReleased", x, y, button, count)
 
     def _key(self, spec):
         parts = spec.replace(" ", "").split("+")
@@ -716,9 +802,11 @@ class Browser:
                 "windowsVirtualKeyCode": keycode, "modifiers": modifiers, "text": text}
         if modifiers & 2 and name.lower() in EDIT_COMMANDS:
             down["commands"] = [EDIT_COMMANDS[name.lower()]]
-        self._input("Input.dispatchKeyEvent", down)
-        self._input("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": code,
-                                               "windowsVirtualKeyCode": keycode, "modifiers": modifiers})
+        try:
+            self._input("Input.dispatchKeyEvent", down)
+        finally:
+            self._input("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": code,
+                                                   "windowsVirtualKeyCode": keycode, "modifiers": modifiers}, release=True)
 
     def _do(self, action):
         if "goto" in action:
@@ -729,10 +817,13 @@ class Browser:
             # their scripts load, but many keep connections open forever.
             loaded = self.chrome.expect(lambda m: m.get("method") == "Page.loadEventFired"
                                         and m.get("sessionId") == self.session)
-            reply = self._send("Page.navigate", {"url": url})
-            if reply.get("errorText"):
-                raise ActionError(reply["errorText"])
-            loaded(10)
+            try:
+                reply = self._send("Page.navigate", {"url": url})
+                if reply.get("errorText"):
+                    raise ActionError(reply["errorText"])
+                self._event(loaded, 10)
+            finally:
+                loaded.cancel()
             self._wait_for_content()
             return f"opened {url}"
         if "click" in action:
@@ -773,10 +864,10 @@ class Browser:
             return self._upload(self._target(action["upload"], action), action.get("paths") or [])
         if "back" in action:
             self._js("() => history.back()")
-            time.sleep(0.3)
+            self._sleep(0.1)
             return None
         if "wait" in action:
-            time.sleep(min(float(action["wait"]), 10))
+            self._sleep(min(float(action["wait"]), 10))
             return None
         if "wait_for" in action:
             wanted = str(action["wait_for"])
@@ -784,7 +875,7 @@ class Browser:
             while not self._js("(t) => document.body.innerText.includes(t)", wanted):
                 if time.monotonic() > deadline:
                     raise ActionError(f"{wanted!r} did not appear")
-                time.sleep(0.1)
+                self._sleep(0.05)
             return None
         if "check" in action:
             # A yes/no question about the page, answered by Jev; "expect" makes it a guard.
@@ -831,11 +922,17 @@ class Browser:
             # Clicking an upload button opens a file chooser; the browser hands it to us instead.
             chooser = self.chrome.expect(lambda m: m.get("method") == "Page.fileChooserOpened"
                                          and m.get("sessionId") == self.session)
-            self._click(index)
-            event = chooser(5)
-            if not event:
-                raise ActionError(f"element {index} did not open a file chooser")
-            self._send("DOM.setFileInputFiles", {"files": files, "backendNodeId": event["params"]["backendNodeId"]})
+            try:
+                self._send("Page.setInterceptFileChooserDialog", {"enabled": True})
+                self._click(index)
+                event = self._event(chooser, 5)
+                if not event:
+                    raise ActionError(f"element {index} did not open a file chooser")
+                self._send("DOM.setFileInputFiles", {"files": files, "backendNodeId": event["params"]["backendNodeId"]})
+            finally:
+                chooser.cancel()
+                # Restore manual file picking even if takeover interrupted the upload.
+                self.chrome.send("Page.setInterceptFileChooserDialog", {"enabled": False}, session=self.session, timeout=2)
         return f"attached {len(files)} file(s)"
 
     def _follow_new_tab(self):
@@ -844,9 +941,9 @@ class Browser:
         new = [page for page in pages if page["targetId"] not in self.known_tabs]
         self.known_tabs = [page["targetId"] for page in pages]
         if new:
-            self._attach(new[-1]["targetId"])
+            self._attach(new[-1]["targetId"], activate=False)
         elif pages and not any(page["targetId"] == self.target for page in pages):
-            self._attach(pages[-1]["targetId"])
+            self._attach(pages[-1]["targetId"], activate=False)
 
     def _where(self):
         """The page's [address, title], or None mid-navigation or behind a dialog."""
@@ -864,9 +961,9 @@ class Browser:
     def _wait_for_content(self, cap=8, old_title=None):
         """Wait until the visible page (what `look` would list) is non-empty and holds still.
 
-        Apps that boot after the load event (LinkedIn, Gmail) first show a static skeleton over
-        hidden content, so "the DOM stopped changing" alone is not enough. A page with nothing to
-        click (a blank or text-only page) counts once it has held still for 1.5 seconds.
+        Wait for short-lived data requests and aria-busy skeletons as well as
+        text changes. Empty pages get a longer grace period; rendered text-only
+        pages do not pay that delay. This does not rebuild element numbering.
 
         After an in-app navigation from a page titled OLD_TITLE, single-page apps retitle the tab
         once the new view has rendered. Until they do, the data the step requested must arrive
@@ -876,20 +973,19 @@ class Browser:
         previous, steady_since = None, time.monotonic()
         while time.monotonic() < deadline and not self.dialog:
             try:
-                page = self._js(LOOK_JS, 0, timeout=5)
-                # With no text budget, `dropped` counts the page's visible text lines.
-                current = (page["count"], page["dropped"], page["url"])
+                page = self._js(READY_JS, timeout=5)
+                current = (page["signature"], page["url"])
                 drawn = old_title is None or page["title"] != old_title
             except (ActionError, CdpError):
                 current, drawn = None, False  # Mid-navigation.
             now = time.monotonic()
-            if current != previous or (not drawn and self._fetching()):
+            if current != previous or (current and (page["busy"] or page["ready"] == "loading" or self._fetching())):
                 previous, steady_since = current, now
-            elif current and (current[0] or current[2] == "about:blank") and now - steady_since >= (0.25 if drawn else 1):
+            elif current and (page["content"] or page["url"] == "about:blank") and now - steady_since >= (0.12 if drawn else 0.5):
                 return
             elif current and now - steady_since >= 1.5:
                 return
-            time.sleep(0.3)
+            self._sleep(0.06)
 
     def _fetching(self):
         """Whether the page still waits on data the current step asked for: requests started in the
@@ -906,8 +1002,8 @@ class Browser:
                 return
             try:
                 if self._js("() => document.readyState", timeout=5) != "loading":
-                    self._js(SETTLE_JS, 250, 2500, timeout=5)
+                    self._js(SETTLE_JS, 100, 1500, timeout=3)
                     return
             except (ActionError, CdpError):
                 pass  # The page is mid-navigation; its new document is not ready yet.
-            time.sleep(0.05)
+            self._sleep(0.05)

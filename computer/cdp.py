@@ -156,10 +156,16 @@ class Chrome:
 
         self.listeners.append(listener)
 
-        def wait(timeout):
+        def cancel():
+            if listener in self.listeners:
+                self.listeners.remove(listener)
+
+        def wait(timeout, keep=False):
             found.wait(timeout)
-            self.listeners.remove(listener)
+            if not keep:
+                cancel()
             return match[0] if match else None
+        wait.cancel = cancel
         return wait
 
     def close(self):
