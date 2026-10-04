@@ -144,3 +144,40 @@ class HumanControlTests(unittest.TestCase):
         argv = spawn.call_args.args[0]
         self.assertIn("-ViewOnly=0", argv)
         self.assertIn("-Shared=1", argv)
+        self.assertFalse(any(arg.startswith("-MenuKey") for arg in argv))  # Removed in TigerVNC 1.16.
+
+    def test_show_replaces_legacy_readonly_viewer_without_restarting_apps(self):
+        state = {"vnc_socket": "/tmp/test.sock"}
+        processes = {111: b"vncviewer\0-ViewOnly=1\0/tmp/test.sock\0"}
+        def spawn(argv, *_args):
+            processes[222] = b"\0".join(arg.encode() for arg in argv)
+            return mock.Mock(pid=222)
+        with mock.patch.object(sidecar, "wayvnc_running", return_value=True), \
+             mock.patch.object(sidecar, "viewers", side_effect=lambda _: list(processes)), \
+             mock.patch.object(sidecar, "cmdline", side_effect=lambda pid: processes.get(pid, b"")), \
+             mock.patch.object(sidecar.os, "kill", side_effect=lambda pid, _: processes.pop(pid)) as kill, \
+             mock.patch.object(sidecar, "spawn", side_effect=spawn) as launched:
+            self.assertEqual(sidecar.open_viewer(state), (222, True))
+            self.assertEqual(sidecar.open_viewer(state), (222, False))
+            self.assertEqual(kill.call_args.args[0], 111)
+            self.assertEqual(launched.call_count, 1)
+            self.assertTrue(sidecar.viewer_interactive(222))
+
+    def test_legacy_viewer_flag_spellings(self):
+        for flag in (b"-ViewOnly", b"-ViewOnly=1", b"ViewOnly=true", b"-ViewOnly\0yes"):
+            with self.subTest(flag=flag), mock.patch.object(sidecar, "cmdline", return_value=b"vncviewer\0" + flag + b"\0"):
+                self.assertFalse(sidecar.viewer_interactive(123))
+        for flag in (b"-ViewOnly=0", b"-ViewOnly\0false", b"-Shared"):
+            with self.subTest(flag=flag), mock.patch.object(sidecar, "cmdline", return_value=b"vncviewer\0" + flag + b"\0"):
+                self.assertTrue(sidecar.viewer_interactive(123))
+
+    def test_pause_and_resume_leave_interactive_viewer_open(self):
+        with mock.patch.object(sidecar, "which", return_value=None), \
+             mock.patch.object(sidecar, "open_viewer") as viewer, \
+             mock.patch.object(sidecar.os, "kill") as kill:
+            self.assertEqual(sidecar.execute(["pause"])[0], 0)
+            self.assertTrue(control.read()["paused"])
+            self.assertEqual(sidecar.execute(["resume"])[0], 0)
+            self.assertFalse(control.read()["paused"])
+            viewer.assert_not_called()
+            kill.assert_not_called()

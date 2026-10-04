@@ -39,6 +39,8 @@ Pausing cancels the remaining steps of a native Bowser batch; it does not
 replay them after resuming. An input already sent can finish. Playwright's
 optional external engine can finish its current call, but new calls are blocked.
 Normal use is shared and interactive, with no takeover required.
+After an upgrade, `show` also replaces any old read-only viewer without
+restarting the browser or other apps.
 
 Close apps when you are done with them: a browser can hold over a gigabyte.
 `close ID` asks the window to close (add `--force` to terminate an app that

@@ -676,15 +676,41 @@ def viewers(state):
     return found
 
 
+def viewer_interactive(pid):
+    """Recognize read-only viewers left running by an older Bowser version."""
+    args = cmdline(pid).split(b"\0")
+    for index, arg in enumerate(args):
+        name, _, value = arg.lstrip(b"-").partition(b"=")
+        if name.lower() == b"viewonly":
+            if not value and index + 1 < len(args) and not args[index + 1].startswith(b"-"):
+                value = args[index + 1]
+            return value.lower() in (b"0", b"false", b"no", b"off")
+    return True
+
+
 def open_viewer(state, env=None):
-    """Show the sidecar in a window unless one already does; return (pid, whether it is new)."""
+    """Open or reuse an interactive viewer, replacing legacy read-only windows."""
     if not wayvnc_running(state):
         raise SidecarError("Sidecar viewer service is not running")
     showing = viewers(state)
+    readonly = [pid for pid in showing if not viewer_interactive(pid)]
+    for pid in readonly:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while readonly and time.monotonic() < deadline:
+        readonly = [pid for pid in readonly if cmdline(pid)]
+        if readonly:
+            time.sleep(POLL)
+    if readonly:
+        raise SidecarError("The old read-only viewer would not close; close it and run bowser-computer show again")
+    showing = [pid for pid in showing if viewer_interactive(pid) and cmdline(pid)]
     if showing:
         return showing[0], False
     return spawn(["vncviewer", "-RemoteResize=0", "-Shared=1", "-ViewOnly=0",
-                  "-MenuKey=F8", state["vnc_socket"]], "viewer.log", env).pid, True
+                  state["vnc_socket"]], "viewer.log", env).pid, True
 
 
 # What a viewer needs to open on the caller's desktop (and nothing secret, since it is passed in argv).
@@ -709,7 +735,7 @@ def show(_args):
     if not os.path.exists(STATE) or not running(read_state()):
         start(SimpleNamespace(width=1280, height=800))
     pid, _new = open_viewer(session())
-    return {"ok": True, "viewer_pid": pid, "note": "F9 toggles human control; F8 opens viewer options. Closing the viewer keeps apps running."}
+    return {"ok": True, "viewer_pid": pid, "note": "Mouse and keyboard are enabled. F9 toggles human control. Closing the viewer keeps apps running."}
 
 
 def set_control(paused):
