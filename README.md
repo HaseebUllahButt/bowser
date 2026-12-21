@@ -1,67 +1,55 @@
 # Bowser Computer
 
-Give an agent its own GUI desktop while you keep using Niri. Bowser starts a
-headless Sway session, launches apps there, and exposes screenshots and input
-through a small CLI or an MCP server. Bowser itself uses local IPC; launched
-apps and your chosen agent may still use the network.
+Give an agent a separate Linux desktop while you keep working in Niri. Bowser starts a Sway session for the agent. You can open a live viewer, type into the same apps and pause automation with **F9**.
 
-On Arch/Omarchy, install with one command:
+## Try it on Arch or Omarchy
 
-```bash
+Run [the installer](install.sh) in an interactive terminal. It checks packages, uses `sudo pacman` for missing dependencies and links the command and agent skill into your home directory. Your Niri and Omarchy settings stay unchanged.
+
+```sh
 ./install.sh
+bowser start
+bowser launch -- chromium --user-data-dir="${XDG_RUNTIME_DIR}/bowser-computer/chromium-profile" --new-window https://example.com
+bowser windows
+bowser screenshot
+bowser show
 ```
 
-On another laptop with an existing checkout, run `git pull --ff-only` and
-`./install.sh` once to install the new `bowser` command. After that, from any
-directory:
+The viewer shows the example page. Try typing in its address bar while your main desktop stays available. Bowser can reuse apps inside the Sway session. Existing Niri windows stay in Niri.
 
-```bash
-bowser update         # pull the tracked branch, install dependencies, check setup
-bowser update --local # rerun setup after a manual pull, without fetching again
-```
+| Command | Effect |
+| --- | --- |
+| `bowser pause` / `bowser resume` | Block or allow new agent input. You keep control. |
+| `bowser close-all` | Close the apps inside the extra desktop. |
+| `bowser stop` | End the desktop and close all its apps. |
 
-Updates preserve API keys, browser profiles, and open apps. Local changes or
-diverged branches stop the pull without overwriting your work. If a desktop is
-running, finish using it and run `bowser stop`; the next launch uses the new
-code. `bowser` also accepts all `bowser-computer` commands.
+An input already in progress can finish. Resuming does not replay cancelled actions. Save work before closing apps or stopping the desktop.
 
-The installer checks the required packages, installs missing ones with
-`sudo pacman` in an interactive terminal, and links the CLI and portable agent skill
-into your home directory. It does not change Niri or Omarchy configuration.
-Headless Sway runs through `setpriv --no-new-privs` (from util-linux), so its
-real-time scheduling capability cannot kill it in agent sessions with a zero
-real-time CPU limit.
+## Connect an agent
 
-```bash
-bowser-computer start
-bowser-computer launch -- chromium --user-data-dir="${XDG_RUNTIME_DIR}/bowser-computer/chromium-profile" --new-window https://example.com
-bowser-computer windows
-bowser-computer screenshot
-bowser-computer show  # live viewer; opens by itself when an agent starts an app or the browser
-bowser-computer close-all  # free every app launched in the sidecar
-bowser-computer stop       # also ends any apps still running
-```
+Give your agent the [Bowser skill](skills/bowser-computer-use/SKILL.md). Alternatively, `bowser mcp-register` registers the browser tool server with all supported agent clients on this computer. See the [computer use guide](docs/computer-use.md).
 
-The viewer is fully interactive: you and the agent can click and type in the
-same desktop without switching modes. F9 optionally pauses automation while
-keeping your mouse and keyboard enabled; press it again to allow new agent
-actions. The CLI equivalents are `bowser-computer pause` and `resume`.
-Cancelled plans are not automatically replayed. An input already sent may finish.
-Browsers stay open until explicitly closed by default; `web --idle MINUTES`
-opts into cleanup when no viewer is open. Native file pickers remain available
-for manual use.
+Bowser uses local communication. Apps and agent services can access the network. Use a separate browser profile for the example above. The optional browser workflow can copy login state from a Chromium, Chrome or Brave profile. Check the available profiles with `bowser profiles`.
 
-For websites, Bowser drives its own browser on the sidecar, logged in through
-a one-time, logins-only copy of one of your Chromium, Chrome, or Brave profiles
-(`bowser-computer profiles` lists them), while you keep using your own.
-Agents send whole plans in one `bowser-computer web act` call, naming targets
-in plain words ("the Send button") that a fast model, Jev, finds on the page,
-and can save a plan that worked as a named flow to replay later.
+<details>
+<summary>Browser sessions and saved actions</summary>
 
-Give any agent [the skill](skills/bowser-computer-use/SKILL.md), or run
-`bowser-computer mcp-register` to add the browser MCP server to every agent
-client on the PC ([the short guide](docs/computer-use.md) has the details). Agents can reuse apps
-already open **in the sidecar**. An app already open in Niri cannot be moved
-into this separate compositor.
+Use `bowser web act` for a sequence of actions. Jev locates controls by description. Save a successful sequence as a named flow to run again.
 
-Run `bash tests/test.sh` before contributing. The project is MIT licensed.
+The browser stays open by default. Use `web --idle MINUTES` for cleanup when no viewer is open. You can still use native file pickers manually.
+
+</details>
+
+<details>
+<summary>Update and test</summary>
+
+- Run `bowser update` to pull the tracked branch and check dependencies. For older installations, run `git pull --ff-only` and `./install.sh` first.
+- Run `bowser update --local` after a manual pull. The updater preserves profiles and keys. Local edits or a diverged branch stop the pull.
+- Stop the desktop when you finish using it. The next launch uses the update.
+- Run `bash tests/test.sh` before contributing.
+
+The `bowser-computer` command also works. Headless Sway uses `setpriv --no-new-privs` for compatibility with agent sessions that limit real-time CPU use.
+
+</details>
+
+[MIT license](LICENSE)
